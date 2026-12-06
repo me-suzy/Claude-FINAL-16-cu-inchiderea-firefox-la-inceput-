@@ -479,11 +479,26 @@ ADDITIONAL_COLLECTIONS = [
     # "https://adt.arcanum.com/ro/collection/Pontica/",
     # "https://adt.arcanum.com/ro/collection/SociologieRomaneasca/",
     # "https://adt.arcanum.com/ro/collection/DocumentePrivindIstoriaRominiei/",
-    "https://adt.arcanum.com/ro/collection/BuletinulMunciiSiAsigurarii/",
-    "https://adt.arcanum.com/ro/collection/StudiiSiMaterialeDeIstorieMedie/",
-    "https://adt.arcanum.com/ro/collection/FoaiaNoastra/",
-    "https://adt.arcanum.com/ro/collection/Tara/",
+    # "https://adt.arcanum.com/ro/collection/BuletinulMunciiSiAsigurarii/",
+    # "https://adt.arcanum.com/ro/collection/StudiiSiMaterialeDeIstorieMedie/",
+    # "https://adt.arcanum.com/ro/collection/FoaiaNoastra/",
+    # "https://adt.arcanum.com/ro/collection/Tara/",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1870#collection-contents",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1880#collection-contents",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1890#collection-contents",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1900#collection-contents",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1910#collection-contents",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1920#collection-contents",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1930#collection-contents",
+    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1940#collection-contents",
+    "https://adt.arcanum.com/ro/collection/SportulCapitalei/",
+    "https://adt.arcanum.com/ro/collection/NouaRevistaSportiva/",
+    "https://adt.arcanum.com/ro/collection/ProSport/",
+    "https://adt.arcanum.com/ro/collection/SportTemesvar/",
     "https://adt.arcanum.com/ro/collection/NaturaSeriaGeografieGeologie/",
+    "https://adt.arcanum.com/ro/collection/SportBukarest/",
+    "https://adt.arcanum.com/ro/collection/GazetaSporturilor/",
     "https://adt.arcanum.com/ro/collection/BuletinulInstitutuluiEconomicRomanesc/",
     "https://adt.arcanum.com/ro/collection/ActeSiDocumenteRelativeLaIstoriaRenascereiRomaniei/",
     "https://adt.arcanum.com/ro/collection/CADReport/",
@@ -704,15 +719,6 @@ ADDITIONAL_COLLECTIONS = [
     "https://adt.arcanum.com/ro/collection/JurnalBihorean/?decade=2020#collection-contents",
     "https://adt.arcanum.com/ro/collection/SufletNou/",
     "https://adt.arcanum.com/ro/collection/CodrulCosminului/",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1870#collection-contents",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1880#collection-contents",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1890#collection-contents",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1900#collection-contents",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1910#collection-contents",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1920#collection-contents",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1930#collection-contents",
-    "https://adt.arcanum.com/ro/collection/AnaleleAcademieiRomane/?decade=1940#collection-contents",
     "https://adt.arcanum.com/ro/collection/Rondul/",
     "https://adt.arcanum.com/ro/collection/Rondul/?decade=2000#collection-contents",
     "https://adt.arcanum.com/ro/collection/CurierulAdministratieiSalajene/",
@@ -1181,6 +1187,9 @@ class ChromePDFDownloader:
         self.save_without_file_attempts = {}
         self.save_attempt_records = {}
         self.last_driver_dead_error = ""
+        self._preferred_window_handle = None
+        self._closing_window_handles = set()
+        self.download_login_redirect_url = ""
         self._load_save_attempt_guard()
 
         # Calea pentru loguri zilnice
@@ -1307,6 +1316,7 @@ class ChromePDFDownloader:
         self.save_without_file_attempts[key] = count
 
         self.save_attempt_records[key] = {
+            **self.save_attempt_records.get(key, {}),
             "date": datetime.now().strftime("%Y-%m-%d"),
             "issue_url": issue_url,
             "segment": f"{start}-{end}",
@@ -1412,6 +1422,95 @@ class ChromePDFDownloader:
         print(f" Oprire ridicata: PDF-ul intarziat {start}-{end} este complet si verificat: {confirmed_path}")
         print(" Reiau de la primul segment lipsa, fara un nou Save pentru PDF-ul confirmat.")
         return True
+
+    def _login_stop_recovery_context(self):
+        if not self.state.get("download_no_file_stop", False):
+            return None
+        if any(self.state.get(flag, False) for flag in (
+                "daily_limit_hit", "captcha_detected", "maintenance_stop")):
+            return None
+        if self.state.get("download_no_file_reason") != "pagina de login dupa click Save":
+            return None
+
+        issue_url = self._normalize_issue_url(self.state.get("download_no_file_issue", ""))
+        match = re.fullmatch(r"([1-9]\d*)-([1-9]\d*)", self.state.get("download_no_file_segment", ""))
+        if not issue_url.startswith("https://adt.arcanum.com/") or "/view/" not in issue_url or not match:
+            return None
+        start, end = map(int, match.groups())
+        if start > end:
+            return None
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        key = f"{today}||{issue_url}||{start}-{end}"
+        record = self.save_attempt_records.get(key, {})
+        try:
+            save_count = max(int(record.get("count", 0) or 0),
+                             int(self.state.get("download_no_file_attempts", 0) or 0))
+            if save_count >= self.max_save_without_file_attempts:
+                return None
+            if int(record.get("login_recovery_count", 0) or 0) >= 2:
+                return None
+            last_login = record.get("last_login_recovery_at")
+            if last_login and (datetime.now() - datetime.fromisoformat(last_login)).total_seconds() < 60:
+                return None
+        except (TypeError, ValueError):
+            return None
+        return issue_url, start, end, key, save_count
+
+    def recover_download_login_stop(self):
+        """Reconecteaza dupa redirect la login, fara sa stearga contorul Save."""
+        context = self._login_stop_recovery_context()
+        if not context:
+            return False
+        issue_url, start, end, key, save_count = context
+        record = self.save_attempt_records.setdefault(key, {})
+        record.update({
+            "date": datetime.now().strftime("%Y-%m-%d"),
+            "issue_url": issue_url,
+            "segment": f"{start}-{end}",
+            "start": start,
+            "end": end,
+            "count": max(1, save_count),
+            "login_recovery_count": int(record.get("login_recovery_count", 0) or 0) + 1,
+            "last_login_recovery_at": datetime.now().isoformat(timespec="seconds"),
+        })
+        self.save_without_file_attempts[key] = record["count"]
+        self._save_attempt_guard()
+
+        try:
+            print(f" Oprire cauzata de login la {start}-{end}: incerc reconectarea ({record['login_recovery_count']}/2).")
+            self.download_login_redirect_url = ""
+            if not self.navigate_to_page("https://adt.arcanum.com/ro/accounts/login/?next=/ro/"):
+                return False
+            if not self.perform_auto_login():
+                print(" Reconectarea a esuat. Pastrez oprirea si progresul; nu apas Save.")
+                return False
+            if not self.navigate_to_page(issue_url):
+                return False
+            if self.check_for_daily_limit_popup():
+                return False
+            if self.download_login_redirect_url or self.detect_login_required() or self.detect_account_in_use():
+                print(" Sesiunea nu permite inca descarcarea. Pastrez oprirea de siguranta.")
+                return False
+            if any(self.state.get(flag, False) for flag in (
+                    "daily_limit_hit", "captcha_detected", "maintenance_stop")):
+                return False
+
+            self.state.update({
+                "download_no_file_stop": False,
+                "download_no_file_issue": "",
+                "download_no_file_segment": "",
+                "download_no_file_reason": "",
+                "download_no_file_attempts": 0,
+                "download_no_file_at": "",
+            })
+            self.download_login_redirect_url = ""
+            self._save_state_safe()
+            print(f" Reconectare verificata. Reiau {start}-{end}; contorul Save ramane {record['count']}/{self.max_save_without_file_attempts}.")
+            return True
+        except Exception as e:
+            print(f" Nu am putut recupera sesiunea Arcanum: {e}. Pastrez oprirea de siguranta.")
+            return False
 
     def _load_skip_urls(self):
         """Încarcă skip URLs din fișierul separat"""
@@ -1747,6 +1846,8 @@ class ChromePDFDownloader:
             if self.last_driver_dead_error:
                 print(f" Segmentul {start}-{end}: WebDriver mort in primele {timeout}s dupa Save: {self.last_driver_dead_error}")
                 return "driver_dead", None
+            if getattr(self, "download_login_redirect_url", ""):
+                return "login_required", None
 
             try:
                 if self.detect_login_required():
@@ -1807,6 +1908,8 @@ class ChromePDFDownloader:
             if self.last_driver_dead_error:
                 print(f" Segmentul {start}-{end}: WebDriver mort in timpul verificarii limitei: {self.last_driver_dead_error}")
                 return "driver_dead", None
+            if getattr(self, "download_login_redirect_url", ""):
+                return "login_required", None
 
             try:
                 if self.detect_login_required():
@@ -3844,6 +3947,8 @@ class ChromePDFDownloader:
                     print(f" Log msedgedriver: {driver_log}")
 
                     self.driver = webdriver.Edge(options=edge_options, service=edge_service)
+                    self._preferred_window_handle = None
+                    self._closing_window_handles = set()
                     self.driver.execute_script("return 1")
                     self.wait = WebDriverWait(self.driver, self.timeout)
                     self.attached_existing = False
@@ -3916,6 +4021,9 @@ class ChromePDFDownloader:
             current_url = self.safe_get_current_url() or ""
             if "adt.arcanum.com" not in current_url:
                 return
+            self._preferred_window_handle = current_handle
+            if not hasattr(self, "_closing_window_handles"):
+                self._closing_window_handles = set()
 
             closed_count = 0
             protected_markers = [
@@ -3926,7 +4034,7 @@ class ChromePDFDownloader:
             ]
 
             for handle in handles:
-                if handle == current_handle:
+                if handle == current_handle or handle in self._closing_window_handles:
                     continue
 
                 try:
@@ -3938,6 +4046,7 @@ class ChromePDFDownloader:
                         print(f" Pastrez tab critic separat: {other_url}")
                         continue
 
+                    self._closing_window_handles.add(handle)
                     self.driver.close()
                     closed_count += 1
                 except Exception as e:
@@ -3947,8 +4056,8 @@ class ChromePDFDownloader:
                 remaining_handles = list(self.driver.window_handles)
                 if current_handle in remaining_handles:
                     self.driver.switch_to.window(current_handle)
-                elif remaining_handles:
-                    self.driver.switch_to.window(remaining_handles[0])
+                else:
+                    self.switch_to_surviving_window(current_handle)
             except Exception as e:
                 print(f" Nu am putut reveni la tabul activ dupa cleanup: {e}")
 
@@ -4076,26 +4185,43 @@ class ChromePDFDownloader:
             print(f" Eroare la inchiderea bannerului de cookies: {e}")
             return False
 
-    def switch_to_surviving_window(self):
-        """
-        Fereastra activa a disparut ("no such window"), dar sesiunea WebDriver
-        poate fi inca valida. Daca mai exista ferestre, trecem pe ultima si
-        continuam. Returneaza True doar daca am reusit sa ne pozitionam pe una.
-        """
+    def is_arcanum_page(self, url):
+        from urllib.parse import urlsplit
+        try:
+            hostname = (urlsplit(url or "").hostname or "").lower()
+            return hostname == "arcanum.com" or hostname.endswith(".arcanum.com")
+        except ValueError:
+            return False
+
+    def switch_to_surviving_window(self, preferred_handle=None):
+        """Revine la un tab valid, preferand Arcanum si excluzand taburile in inchidere."""
         try:
             if not hasattr(self, "driver") or not self.driver:
                 return False
-
-            handles = self.driver.window_handles
-            if not handles:
-                return False
-
-            self.driver.switch_to.window(handles[-1])
-            _ = self.driver.current_url
-            print(f" Fereastra activa disparuse; am trecut pe una din cele {len(handles)} ramase.")
-            return True
+            handles = list(self.driver.window_handles)
+            ordered = []
+            for handle in (preferred_handle, getattr(self, "_preferred_window_handle", None), *handles):
+                if handle in handles and handle not in ordered and handle not in getattr(self, "_closing_window_handles", set()):
+                    ordered.append(handle)
+            fallback = None
+            for handle in ordered:
+                try:
+                    self.driver.switch_to.window(handle)
+                    url = self.driver.current_url
+                    if self.is_arcanum_page(url):
+                        self._preferred_window_handle = handle
+                        return True
+                    if fallback is None:
+                        fallback = handle
+                except Exception:
+                    continue
+            if fallback is not None:
+                self.driver.switch_to.window(fallback)
+                _ = self.driver.current_url
+                return True
         except Exception:
-            return False
+            pass
+        return False
 
     def navigate_to_page(self, url):
         try:
@@ -4105,6 +4231,9 @@ class ChromePDFDownloader:
                 if not hasattr(self, 'driver') or not self.driver:
                     raise Exception("Driver nu există")
                 _ = self.driver.current_url
+                if self.driver.current_window_handle in getattr(self, "_closing_window_handles", set()):
+                    if not self.switch_to_surviving_window():
+                        raise Exception("Tabul activ este in inchidere si nu exista un tab utilizabil")
             except Exception as e:
                 # Browser-ul s-a închis sau nu funcționează
                 print(f" Browser închis sau nefuncțional ({e}), încerc reconectare...")
@@ -4126,6 +4255,7 @@ class ChromePDFDownloader:
             print(f" Navighez către: {url}")
             self.driver.get(url)
             self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, 'body')))
+            self._preferred_window_handle = self.driver.current_window_handle
             print(" Pagina încărcată.")
 
             # Așteaptă ca pagina să se stabilizeze (delay pentru securitate site)
@@ -4855,14 +4985,25 @@ class ChromePDFDownloader:
     def check_daily_limit_in_all_windows(self, set_flag=True):
         # return False  # Add this line at the top to disable detection
         """Verifică mesajul de limită zilnică în toate ferestrele deschise"""
-        current_window = self.driver.current_window_handle
+        current_window = None
         limit_reached = False
 
         try:
+            try:
+                current_window = self.driver.current_window_handle
+            except Exception:
+                if not self.switch_to_surviving_window():
+                    return False
+                current_window = self.driver.current_window_handle
             all_handles = self.driver.window_handles
             for handle in all_handles:
+                if handle in getattr(self, "_closing_window_handles", set()):
+                    continue
                 try:
                     self.driver.switch_to.window(handle)
+                    current_url = self.driver.current_url
+                    if not self.is_arcanum_page(current_url) or "/accounts/login/" in current_url:
+                        continue
                     body_text = self.driver.find_element(By.TAG_NAME, "body").text
 
                     if ("Daily download limit reached" in body_text or
@@ -4888,6 +5029,8 @@ class ChromePDFDownloader:
 
         except Exception as e:
             print(f" Eroare la verificarea ferestrelor: {e}")
+        finally:
+            self.switch_to_surviving_window(current_window)
 
         if limit_reached and set_flag:
             self.state["daily_limit_hit"] = True
@@ -5216,19 +5359,34 @@ class ChromePDFDownloader:
         FIXED: Verifică dacă s-a deschis o filă nouă cu mesajul de limită zilnică după descărcare.
         EXCLUDERE EXPLICITĂ pentru about:blank și alte file normale de browser
         """
+        original_handle = None
         try:
             self.last_driver_dead_error = ""
-            current_handles = set(self.driver.window_handles)
+            try:
+                original_handle = self.driver.current_window_handle
+            except Exception:
+                if not self.switch_to_surviving_window():
+                    return False
+                original_handle = self.driver.current_window_handle
+            current_handles = list(self.driver.window_handles)
 
             print(f" Verific {len(current_handles)} file deschise pentru limita zilnică...")
 
             # Verifică toate filele deschise pentru mesajul de limită
             for handle in current_handles:
+                if handle in getattr(self, "_closing_window_handles", set()):
+                    continue
                 try:
                     self.driver.switch_to.window(handle)
 
                     # Obține URL-ul pentru debugging
                     current_url = self.driver.current_url
+                    if not self.is_arcanum_page(current_url):
+                        continue
+                    if "/accounts/login/" in current_url:
+                        self.download_login_redirect_url = current_url
+                        print(" Redirect la login detectat in tabul cererii de download.")
+                        continue
 
                     # SKIP EXPLICIT pentru about:blank și alte file normale de browser
                     if (current_url == "about:blank" or
@@ -5320,10 +5478,16 @@ class ChromePDFDownloader:
                         print(f"   '{body_text}'")
                         print(f" Structură HTML: {self._has_normal_html_structure(page_source)}")
 
+                        self.state["daily_limit_hit"] = True
+                        self._save_state()
+
                         # Închide fila cu limita (dar doar dacă nu e singura filă)
                         if len(current_handles) > 1:
                             print(f" Închid fila cu limita: {handle}")
-                            self.driver.close()
+                            try:
+                                self.driver.close()
+                            except Exception as e:
+                                print(f" Fila cu limita nu s-a inchis: {e}; limita ramane memorata.")
 
                             # Revine la prima filă disponibilă
                             if self.driver.window_handles:
@@ -5333,8 +5497,6 @@ class ChromePDFDownloader:
                             print(f" Nu închid fila - este singura rămasă")
 
                         # Setează flag-ul și oprește procesarea
-                        self.state["daily_limit_hit"] = True
-                        self._save_state()
                         print(f" Flag daily_limit_hit setat în state.json")
 
                         return True
@@ -5353,6 +5515,8 @@ class ChromePDFDownloader:
             import traceback
             traceback.print_exc()
             return False
+        finally:
+            self.switch_to_surviving_window(original_handle)
 
     def detect_account_in_use(self):
         """Detecteaza blocajul Arcanum: cont folosit pe alt dispozitiv/profil."""
@@ -5870,6 +6034,10 @@ class ChromePDFDownloader:
                             page_text = self.driver.find_element(By.TAG_NAME, "body").text.lower()
                             current_url = self.driver.current_url
 
+                            if "/accounts/login/" in current_url:
+                                print(" Pagina de login detectata in tabul de download; nu este limita zilnica.")
+                                continue
+
                             # VERIFICĂ PRIMA DATĂ DACĂ E PAGINA DE LIMITĂ ZILNICĂ - NU O ÎNCHIDE!
                             daily_limit_indicators = [
                                 "vezi termeni de utilizare",
@@ -6291,6 +6459,7 @@ class ChromePDFDownloader:
                     continue
                 return False
 
+            self.download_login_redirect_url = ""
             success = self.fill_and_save_range(start, end)
             if success:
                 print(f"Verific maxim {self.save_start_timeout}s dacă apare fișierul pe HDD pentru segmentul {start}-{end}...")
@@ -6328,6 +6497,8 @@ class ChromePDFDownloader:
                     return False
                 if file_status == "login_required":
                     self._record_save_without_file(start, end, "pagina de login dupa click Save", force_stop=True)
+                    if attempt < retries + 1 and self.recover_download_login_stop():
+                        continue
                     return False
                 if file_status == "driver_dead":
                     self._record_save_without_file(start, end, "WebDriver mort dupa click Save", force_stop=True)
@@ -8920,12 +9091,18 @@ class ChromePDFDownloader:
 
         try:
             self.recover_late_download_stop()
-            if self.state.get("download_no_file_stop", False) and not self.state.get("daily_limit_hit", False):
-                print(" Oprirea de siguranta ramane activa: PDF-ul cerut nu este complet pe HDD.")
+            login_stop_pending = self._login_stop_recovery_context() is not None
+            if self.state.get("download_no_file_stop", False) and not self.state.get("daily_limit_hit", False) and not login_stop_pending:
+                print(" Oprirea de siguranta ramane activa; nu trimit cereri Save noi.")
                 print(f" Issue: {self.state.get('download_no_file_issue', '')}; segment: {self.state.get('download_no_file_segment', '')}")
+                print(f" Motiv: {self.state.get('download_no_file_reason', '')}")
+                print(" Verifica sesiunea Arcanum si logul. Un restart de Windows nu este necesar pentru aceasta oprire.")
                 return False
 
             if not self.setup_chrome_driver():
+                return False
+
+            if login_stop_pending and not self.recover_download_login_stop():
                 return False
 
             # Incarca imediat URL-ul prioritar. Verificarile locale pot dura, dar Edge
@@ -8937,15 +9114,10 @@ class ChromePDFDownloader:
                 else self.main_collection_url
             )
             if startup_url:
-                try:
-                    print(f"\n Deschid imediat URL-ul prioritar: {startup_url}")
-                    self.driver.get(startup_url)
-                    self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, 'body')))
-                    time.sleep(1)
-                    self.close_other_tabs_keep_current("pornire")
-                    print(f" Edge a accesat: {self.driver.current_url}")
-                except Exception as startup_error:
-                    print(f" Nu am putut deschide URL-ul initial: {startup_error}")
+                print(f"\n Deschid imediat URL-ul prioritar: {startup_url}")
+                if not self.navigate_to_page(startup_url):
+                    print(f" Nu am putut deschide URL-ul initial: {startup_url}")
+                    return False
 
             #  VERIFICARE CAPTCHA DIN RULAREA ANTERIOARĂ
             if self.state.get("captcha_detected", False):
